@@ -10,7 +10,7 @@ from opendbc.car.interfaces import CarControllerBase
 from opendbc.sunnypilot.car.hyundai.escc import EsccCarController
 from opendbc.sunnypilot.car.hyundai.longitudinal.controller import LongitudinalController
 from opendbc.sunnypilot.car.hyundai.mads import MadsCarController
-from opendbc.sunnypilot.car.hyundai.nda import NdaButton, NdaController, NdaInput, load_config as load_nda_config
+from opendbc.sunnypilot.car.hyundai.nda import NdaButton, NdaController, NdaInput, NdaStatusWriter, load_config as load_nda_config
 from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
@@ -69,6 +69,8 @@ class CarController(CarControllerBase, EsccCarController, LongitudinalController
     self.nda_enabled = bool(CP_SP.flags & HyundaiFlagsSP.NDA) and not (CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS)
     self.nda_button_counter = 0
     self.nda_last_press_frame = -1000
+    # Publishes what NDA decided, for tools/kimever_web_ui.py on the phone.
+    self.nda_status_writer = NdaStatusWriter()
 
   def update(self, CC, CC_SP, CS, now_nanos):
     EsccCarController.update(self, CS)
@@ -276,6 +278,13 @@ class CarController(CarControllerBase, EsccCarController, LongitudinalController
       driver_button=driver_button,
     )
     nda_output = self.nda.update(nda_input)
+
+    # Best effort status for the phone UI. A file must never break control, so
+    # anything that goes wrong here is ignored.
+    try:
+      self.nda_status_writer.update(nda_input.now_s, nda_input, nda_output, self.nda.config)
+    except Exception:
+      pass
 
     if nda_output.button == NdaButton.NONE:
       return False

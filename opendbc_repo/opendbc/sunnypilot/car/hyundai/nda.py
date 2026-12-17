@@ -34,11 +34,14 @@ tested with a simulated car (see tests/test_nda.py).
 
 import json
 import os
+import time
 from dataclasses import dataclass, replace
 from enum import IntEnum
 
 DEFAULT_CONFIG_PATH = "/data/kimever/features.json"
 CONFIG_PATH_ENV = "KIMEVER_FEATURES"
+DEFAULT_STATUS_PATH = "/data/kimever/nda_status.json"
+STATUS_PATH_ENV = "KIMEVER_NDA_STATUS"
 
 # Set speed below which NDA will not act (km/h).
 NDA_MIN_SPEED_KMH = 30.0
@@ -330,3 +333,75 @@ def button_for_openpilot(button: NdaButton) -> int:
     NdaButton.RES_ACCEL: 1,
     NdaButton.SET_DECEL: 2,
   }[button]
+
+
+class NdaStatusWriter:
+  """
+  Publish the latest NDA decision so the phone can show it.
+
+  carcontroller runs at 100 Hz, so writing every frame would be silly: the file
+  is rewritten when one of the visible values changes (at most once a second)
+  and as a heartbeat every few seconds so the reader can tell "not driving"
+  from "this file is from yesterday". Every error is swallowed on purpose - a
+  status file must never be able to disturb the driving path.
+  """
+
+  def __init__(self, path: str | None = None, min_interval_s: float = 1.0, heartbeat_s: float = 5.0):
+    self.path = path or os.environ.get(STATUS_PATH_ENV, DEFAULT_STATUS_PATH)
+    self.min_interval_s = min_interval_s
+    self.heartbeat_s = heartbeat_s
+    self._last_write_s = -1e9
+    self._last_key: tuple | None = None
+    self.writes = 0
+
+  def _should_write(self, now_s: float, key: tuple) -> bool:
+    since = now_s - self._last_write_s
+    if since >= self.heartbeat_s:
+      return True
+    if since < self.min_interval_s:
+      return False
+    return key != self._last_key
+
+  def _write(self, payload: dict) -> bool:
+    try:
+      directory = os.path.dirname(self.path)
+      if directory:
+        os.makedirs(directory, exist_ok=True)
+      tmp = f"{self.path}.tmp"
+      with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False)
+      os.replace(tmp, self.path)
+      self.writes += 1
+      return True
+    except (OSError, TypeError, ValueError):
+      return False
+
+  def update(self, now_s: float, nda_input: "NdaInput", nda_output: "NdaOutput", config: "NdaConfig") -> bool:
+    """Write the status if it changed; returns True when the file was written."""
+    payload = {
+      "state": nda_output.state.name,
+      "status": nda_output.status,
+      "button": nda_output.button.name,
+      "active": bool(nda_output.active),
+      "target_kmh": round(float(nda_output.target_speed_kmh), 1),
+      "original_kmh": round(float(nda_output.original_speed_kmh), 1),
+      "set_speed_kmh": round(float(nda_input.set_speed_kmh), 1),
+      "limit_kmh": round(float(nda_input.limit_kmh), 1),
+      "limit_valid": bool(nda_input.limit_valid),
+      "camera_zone": bool(nda_input.camera_zone),
+      "school_zone": bool(nda_input.school_zone),
+      "v_ego_kmh": round(float(nda_input.v_ego_kmh), 1),
+      "cruise_enabled": bool(nda_input.cruise_enabled),
+      "offset_kmh": float(config.speed_offset_kmh),
+      "panda_patched": bool(config.panda_patched),
+      "now_s": round(float(now_s), 2),
+      "ts": round(time.time(), 2),
+    }
+
+    key = tuple(v for k, v in payload.items() if k not in ("now_s", "ts"))
+    if not self._should_write(now_s, key):
+      return False
+
+    self._last_key = key
+    self._last_write_s = now_s
+    return self._write(payload)

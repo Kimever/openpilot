@@ -3,6 +3,7 @@ import operator
 
 from cereal import car, custom
 from openpilot.common.params import Params
+from openpilot.common.swaglog import cloudlog
 from openpilot.system.hardware import PC, TICI
 from openpilot.system.manager.process import PythonProcess, NativeProcess, DaemonProcess
 
@@ -90,6 +91,24 @@ def or_(*fns):
 def and_(*fns):
   return lambda *args: operator.and_(*(fn(*args) for fn in fns))
 
+
+class KimeverStatusUIProcess(PythonProcess):
+  """
+  Kimever patch: the phone toggle UI (tools/kimever_web_ui.py).
+
+  It is a convenience, never something openpilot needs to drive, while
+  manager_init() preimports every enabled process before the manager loop starts.
+  So a problem importing the file disables this one process instead of stopping
+  the manager (and with it openpilot) at boot.
+  """
+
+  def prepare(self) -> None:
+    try:
+      super().prepare()
+    except Exception:
+      cloudlog.exception("kimever_web_ui: preimport failed, leaving the web UI off")
+      self.enabled = False
+
 procs = [
   DaemonProcess("manage_athenad", "system.athena.manage_athenad", "AthenadPid"),
 
@@ -135,6 +154,10 @@ procs = [
   PythonProcess("updated", "system.updated.updated", only_offroad, enabled=not PC),
   PythonProcess("uploader", "system.loggerd.uploader", always_run),
   PythonProcess("statsd", "system.statsd", always_run),
+
+  # Kimever patch: touch toggles for NDA and the panda firmware, served to the phone
+  # (http://<device-ip>:8099). Never required for driving; see KimeverStatusUIProcess.
+  KimeverStatusUIProcess("kimever_web_ui", "tools.kimever_web_ui", always_run),
 
   # debug procs
   NativeProcess("bridge", "cereal/messaging", ["./bridge"], notcar),

@@ -7,7 +7,9 @@ from opendbc.sunnypilot.car.hyundai.nda import (
   NdaConfig,
   NdaController,
   NdaInput,
+  NdaOutput,
   NdaState,
+  NdaStatusWriter,
   button_for_openpilot,
   load_config,
 )
@@ -187,3 +189,75 @@ def test_load_config_missing_or_broken_file_is_off(tmp_path):
   broken = tmp_path / "broken.json"
   broken.write_text("not json", encoding="utf-8")
   assert not load_config(str(broken)).enabled
+
+
+# --------------------------------------------------------------------------- status file
+# carcontroller publishes its decision for tools/kimever_web_ui.py; the file is
+# written from the 100 Hz control loop, so it must be cheap and must never raise.
+
+
+def _status_input(limit_kmh=80.0, set_speed_kmh=100.0, now_s=1.0):
+  return NdaInput(now_s=now_s, cruise_enabled=True, set_speed_kmh=set_speed_kmh, v_ego_kmh=95.0,
+                  limit_kmh=limit_kmh, limit_valid=limit_kmh > 0, brake_pressed=False)
+
+
+def _status_output(state=NdaState.LOWERING, status="pressing"):
+  return NdaOutput(button=NdaButton.SET_DECEL, state=state, active=True,
+                   target_speed_kmh=80.0, original_speed_kmh=100.0, status=status)
+
+
+def test_status_writer_publishes_the_decision(tmp_path):
+  path = tmp_path / "nda_status.json"
+  writer = NdaStatusWriter(str(path), min_interval_s=0.0, heartbeat_s=0.0)
+  inp = _status_input()
+  cfg = NdaConfig(enabled=True, panda_patched=True, speed_offset_kmh=3.0)
+
+  assert writer.update(inp.now_s, inp, _status_output(), cfg) is True
+  data = json.loads(path.read_text(encoding="utf-8"))
+  assert data["state"] == "LOWERING"
+  assert data["status"] == "pressing"
+  assert data["button"] == "SET_DECEL"
+  assert data["limit_kmh"] == pytest.approx(80.0)
+  assert data["set_speed_kmh"] == pytest.approx(100.0)
+  assert data["target_kmh"] == pytest.approx(80.0)
+  assert data["offset_kmh"] == pytest.approx(3.0)
+  assert data["panda_patched"] is True
+  assert data["cruise_enabled"] is True
+
+
+def test_status_writer_throttles_repeated_frames(tmp_path):
+  path = tmp_path / "nda_status.json"
+  writer = NdaStatusWriter(str(path), min_interval_s=1.0, heartbeat_s=5.0)
+  inp = _status_input()
+  cfg = NdaConfig(enabled=True)
+
+  assert writer.update(0.0, inp, _status_output(), cfg) is True
+  first = path.read_text(encoding="utf-8")
+
+  # Same decision 0.5 s later: nothing is rewritten (carcontroller calls 100x/s).
+  assert writer.update(0.5, inp, _status_output(), cfg) is False
+  assert path.read_text(encoding="utf-8") == first
+
+  # A change after the minimum interval is written straight away.
+  assert writer.update(1.5, inp, _status_output(NdaState.HOLDING, "holding"), cfg) is True
+  assert json.loads(path.read_text(encoding="utf-8"))["state"] == "HOLDING"
+
+
+def test_status_writer_heartbeats_when_nothing_changes(tmp_path):
+  path = tmp_path / "nda_status.json"
+  writer = NdaStatusWriter(str(path), min_interval_s=1.0, heartbeat_s=5.0)
+  inp = _status_input()
+  cfg = NdaConfig(enabled=True)
+
+  assert writer.update(0.0, inp, _status_output(), cfg) is True
+  assert writer.update(5.1, inp, _status_output(), cfg) is True
+  assert writer.update(5.5, inp, _status_output(), cfg) is False
+
+
+def test_status_writer_never_raises_on_a_bad_path(tmp_path):
+  blocker = tmp_path / "blocker"
+  blocker.write_text("not a directory", encoding="utf-8")
+  writer = NdaStatusWriter(str(blocker / "nda_status.json"), min_interval_s=0.0, heartbeat_s=0.0)
+
+  # No exception, just a False result: driving code must not care.
+  assert writer.update(1.0, _status_input(), _status_output(), NdaConfig(enabled=True)) is False
