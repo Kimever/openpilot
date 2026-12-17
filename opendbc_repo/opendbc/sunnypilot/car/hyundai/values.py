@@ -13,6 +13,7 @@ class HyundaiSafetyFlagsSP:
   ESCC = 1
   LONG_MAIN_CRUISE_TOGGLEABLE = 2
   HAS_LDA_BUTTON = 4
+  NDA = 8  # allow SET_DECEL cruise button TX for NDA (Kimever patch, needs patched panda)
 
 
 class HyundaiFlagsSP(IntFlag):
@@ -25,3 +26,4 @@ class HyundaiFlagsSP(IntFlag):
   ENABLE_RADAR_TRACKS = 2 ** 3
   LONG_TUNING_DYNAMIC = 2 ** 4
   LONG_TUNING_PREDICTIVE = 2 ** 5
+  NDA = 2 ** 6  # Navigation-based Deceleration Assist (Kimever patch)

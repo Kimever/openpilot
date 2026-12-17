@@ -10,6 +10,8 @@ from opendbc.car.interfaces import CarControllerBase
 from opendbc.sunnypilot.car.hyundai.escc import EsccCarController
 from opendbc.sunnypilot.car.hyundai.longitudinal.controller import LongitudinalController
 from opendbc.sunnypilot.car.hyundai.mads import MadsCarController
+from opendbc.sunnypilot.car.hyundai.nda import NdaButton, NdaController, NdaInput, load_config as load_nda_config
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
 
 VisualAlert = structs.CarControl.HUDControl.VisualAlert
 LongCtrlState = structs.CarControl.Actuators.LongControlState
@@ -60,6 +62,13 @@ class CarController(CarControllerBase, EsccCarController, LongitudinalController
     self.apply_torque_last = 0
     self.car_fingerprint = CP.carFingerprint
     self.last_button_frame = 0
+
+    # Kimever patch: NDA (Navigation-based Deceleration Assist). Off unless the
+    # user enabled it in /data/kimever/features.json (tools/kimever_features.py).
+    self.nda = NdaController(load_nda_config())
+    self.nda_enabled = bool(CP_SP.flags & HyundaiFlagsSP.NDA) and not (CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS)
+    self.nda_button_counter = 0
+    self.nda_last_press_frame = -1000
 
   def update(self, CC, CC_SP, CS, now_nanos):
     EsccCarController.update(self, CS)
@@ -207,7 +216,8 @@ class CarController(CarControllerBase, EsccCarController, LongitudinalController
         self.accel_last = accel
     else:
       # button presses
-      if (self.frame - self.last_button_frame) * DT_CTRL > 0.25:
+      nda_pressed = self._create_nda_canfd_msgs(can_sends, CS, CC)
+      if (self.frame - self.last_button_frame) * DT_CTRL > 0.25 and not nda_pressed:
         # cruise cancel
         if CC.cruiseControl.cancel:
           if self.CP.flags & HyundaiFlags.CANFD_ALT_BUTTONS:
@@ -229,3 +239,52 @@ class CarController(CarControllerBase, EsccCarController, LongitudinalController
             self.last_button_frame = self.frame
 
     return can_sends
+
+  def _create_nda_canfd_msgs(self, can_sends, CS, CC) -> bool:
+    """
+    NDA: lower / restore the stock SCC set speed with cruise button emulation.
+
+    Returns True when a button message was queued this frame, so the regular
+    cancel / resume handling stays out of the way.
+    """
+    if not self.nda_enabled or self.CP.openpilotLongitudinalControl:
+      return False
+
+    button_events = CS.out.buttonEvents
+    driver_button = any(be.type in (structs.CarState.ButtonEvent.Type.accelCruise,
+                                    structs.CarState.ButtonEvent.Type.decelCruise,
+                                    structs.CarState.ButtonEvent.Type.cancel,
+                                    structs.CarState.ButtonEvent.Type.gapAdjustCruise,
+                                    structs.CarState.ButtonEvent.Type.mainCruise)
+                        for be in button_events)
+
+    speed_limit_state = getattr(CS, "speed_limit_state", None)
+    limit_kmh = float(speed_limit_state.limit) if speed_limit_state is not None else 0.0
+
+    nda_input = NdaInput(
+      now_s=self.frame * DT_CTRL,
+      cruise_enabled=bool(CS.out.cruiseState.enabled),
+      set_speed_kmh=float(CS.out.cruiseState.speed) * 3.6,
+      v_ego_kmh=float(CS.out.vEgo) * 3.6,
+      limit_kmh=limit_kmh,
+      limit_valid=bool(speed_limit_state is not None and speed_limit_state.valid),
+      camera_zone=bool(speed_limit_state is not None and speed_limit_state.camera_zone),
+      school_zone=bool(speed_limit_state is not None and speed_limit_state.school_zone),
+      gas_pressed=bool(CS.out.gasPressed),
+      brake_pressed=bool(CS.out.brakePressed),
+      standstill=bool(CS.out.standstill),
+      driver_button=driver_button,
+    )
+    nda_output = self.nda.update(nda_input)
+
+    if nda_output.button == NdaButton.NONE:
+      return False
+    if (self.frame - self.nda_last_press_frame) * DT_CTRL < 0.3:
+      return False
+
+    button = Buttons.RES_ACCEL if nda_output.button == NdaButton.RES_ACCEL else Buttons.SET_DECEL
+    self.nda_button_counter = (self.nda_button_counter + 1) % 16
+    can_sends.append(hyundaicanfd.create_buttons(self.packer, self.CP, self.CAN, self.nda_button_counter, button))
+    self.nda_last_press_frame = self.frame
+    self.last_button_frame = self.frame
+    return True

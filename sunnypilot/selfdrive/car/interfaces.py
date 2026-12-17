@@ -12,7 +12,8 @@ from opendbc.car.interfaces import CarInterfaceBase
 from opendbc.car.hyundai.radar_interface import RADAR_START_ADDR
 from opendbc.car.hyundai.values import HyundaiFlags, DBC as HYUNDAI_DBC
 from opendbc.sunnypilot.car.hyundai.longitudinal.helpers import LongitudinalTuningType
-from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP
+from opendbc.sunnypilot.car.hyundai.nda import load_config as load_nda_config
+from opendbc.sunnypilot.car.hyundai.values import HyundaiFlagsSP, HyundaiSafetyFlagsSP
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
 from openpilot.sunnypilot.selfdrive.controls.lib.nnlc.helpers import get_nn_model_path
@@ -77,6 +78,30 @@ def _initialize_radar_tracks(CP: structs.CarParams, CP_SP: structs.CarParamsSP, 
           CP.radarUnavailable = False
 
 
+def _initialize_nda(CP: structs.CarParams, CP_SP: structs.CarParamsSP) -> None:
+  """
+  Kimever patch: NDA on/off lives in /data/kimever/features.json instead of Params,
+  because Params key names are fixed in the prebuilt params library on this fork.
+
+  The safety flag is only announced to the panda when the user also marks the panda
+  firmware as patched (nda_panda_patched). A stock panda does not understand the bit
+  and simply keeps dropping SET presses, which NDA then notices and gives up on.
+  """
+  if CP.brand == 'hyundai' and CP.flags & HyundaiFlags.CANFD:
+    try:
+      config = load_nda_config()
+    except Exception as e:
+      cloudlog.error({"nda event": f"failed to read NDA configuration: {e}"})
+      return
+
+    if not config.enabled:
+      return
+
+    CP_SP.flags |= HyundaiFlagsSP.NDA.value
+    if config.panda_patched:
+      CP_SP.safetyParam |= HyundaiSafetyFlagsSP.NDA
+
+
 def setup_interfaces(CI: CarInterfaceBase, params: Params = None) -> None:
   CP = CI.CP
   CP_SP = CI.CP_SP
@@ -84,6 +109,7 @@ def setup_interfaces(CI: CarInterfaceBase, params: Params = None) -> None:
   _initialize_custom_longitudinal_tuning(CI, CP, CP_SP, params)
   _initialize_neural_network_lateral_control(CI, CP, CP_SP, params)
   _initialize_radar_tracks(CP, CP_SP, params)
+  _initialize_nda(CP, CP_SP)
 
 
 def _enable_radar_tracks(CP: structs.CarParams, CP_SP: structs.CarParamsSP, can_recv: CanRecvCallable,
