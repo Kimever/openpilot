@@ -1,6 +1,7 @@
 from collections import deque
 import copy
 import math
+import time
 
 from opendbc.can.parser import CANParser
 from opendbc.can.can_define import CANDefine
@@ -13,6 +14,8 @@ from opendbc.car.interfaces import CarStateBase
 from opendbc.sunnypilot.car.hyundai.carstate_ext import CarStateExt
 from opendbc.sunnypilot.car.hyundai.escc import EsccCarStateBase
 from opendbc.sunnypilot.car.hyundai.mads import MadsCarState
+from opendbc.sunnypilot.car.hyundai.speed_limit import SpeedLimitCarState, CLUSTER_SPEED_LIMIT_MSG, NAVI_STATUS_MSG, \
+                                                        OPTIONAL_MSG_FREQ, speed_limit_enabled
 
 ButtonType = structs.CarState.ButtonEvent.Type
 
@@ -24,12 +27,13 @@ BUTTONS_DICT = {Buttons.RES_ACCEL: ButtonType.accelCruise, Buttons.SET_DECEL: Bu
                 Buttons.GAP_DIST: ButtonType.gapAdjustCruise, Buttons.CANCEL: ButtonType.cancel}
 
 
-class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
+class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt, SpeedLimitCarState):
   def __init__(self, CP, CP_SP):
     CarStateBase.__init__(self, CP, CP_SP)
     EsccCarStateBase.__init__(self)
     MadsCarState.__init__(self, CP, CP_SP)
     CarStateExt.__init__(self)
+    SpeedLimitCarState.__init__(self)
     can_define = CANDefine(DBC[CP.carFingerprint][Bus.pt])
 
     self.cruise_buttons: deque = deque([Buttons.NONE] * PREV_BUTTON_SAMPLES, maxlen=PREV_BUTTON_SAMPLES)
@@ -301,6 +305,9 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
     if self.CP.openpilotLongitudinalControl:
       ret.cruiseState.available = self.get_main_cruise(ret)
 
+    # Kimever patch: posted speed limit / speed camera zone from the cluster and the 5W navigation
+    self.update_speed_limit_canfd(time.monotonic_ns(), can_parsers)
+
     CarStateExt.update_canfd_ext(self, ret, can_parsers)
 
     return ret
@@ -351,10 +358,22 @@ class CarState(CarStateBase, EsccCarStateBase, MadsCarState, CarStateExt):
         ("SCC_CONTROL", 50),
       ]
 
-    return {
+    # Kimever patch: optional speed limit messages. A NaN frequency marks them as
+    # "parse when present, never required", so a car that does not broadcast them
+    # does not raise a CAN error.
+    kimever_speed_limit = speed_limit_enabled()
+    if kimever_speed_limit:
+      cam_messages += [(CLUSTER_SPEED_LIMIT_MSG, OPTIONAL_MSG_FREQ)]
+
+    can_parsers = {
       Bus.pt: CANParser(DBC[CP.carFingerprint][Bus.pt], pt_messages, CanBus(CP).ECAN),
       Bus.cam: CANParser(DBC[CP.carFingerprint][Bus.pt], cam_messages, CanBus(CP).CAM),
     }
+    if kimever_speed_limit:
+      # The navigation head unit talks on the ADAS (A-CAN) bus.
+      can_parsers[Bus.alt] = CANParser(DBC[CP.carFingerprint][Bus.pt], [(NAVI_STATUS_MSG, OPTIONAL_MSG_FREQ)],
+                                       CanBus(CP).ACAN)
+    return can_parsers
 
   def get_can_parsers(self, CP, CP_SP):
     if CP.flags & HyundaiFlags.CANFD:
