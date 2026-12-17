@@ -21,6 +21,9 @@ enum {
   HYUNDAI_PARAM_SP_ESCC = 1,
   HYUNDAI_PARAM_SP_LONGITUDINAL_MAIN_CRUISE_TOGGLEABLE = 2,
   HYUNDAI_PARAM_SP_HAS_LDA_BUTTON = 4,
+  // Kimever patch: allow the SET (decel) cruise button to be sent by openpilot for
+  // NDA. Guarded by cruise_engaged_prev / gas / brake in the CAN-FD tx hook.
+  HYUNDAI_PARAM_SP_NDA = 8,
 };
 
 // common state
@@ -38,6 +41,9 @@ bool hyundai_camera_scc = false;
 
 extern bool hyundai_canfd_lka_steering;
 bool hyundai_canfd_lka_steering = false;
+
+extern bool hyundai_nda;
+bool hyundai_nda = false;
 
 extern bool hyundai_alt_limits;
 bool hyundai_alt_limits = false;
@@ -85,6 +91,7 @@ void hyundai_common_init(uint16_t param) {
   hyundai_escc = GET_FLAG(current_safety_param_sp, HYUNDAI_PARAM_SP_ESCC);
   hyundai_longitudinal_main_cruise_toggleable = GET_FLAG(current_safety_param_sp, HYUNDAI_PARAM_SP_LONGITUDINAL_MAIN_CRUISE_TOGGLEABLE);
   hyundai_has_lda_button = GET_FLAG(current_safety_param_sp, HYUNDAI_PARAM_SP_HAS_LDA_BUTTON);
+  hyundai_nda = GET_FLAG(current_safety_param_sp, HYUNDAI_PARAM_SP_NDA);
 
   hyundai_last_button_interaction = HYUNDAI_PREV_BUTTON_SAMPLES;
 

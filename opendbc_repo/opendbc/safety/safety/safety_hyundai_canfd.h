@@ -179,8 +179,16 @@ static bool hyundai_canfd_tx_hook(const CANPacket_t *to_send) {
     int button = GET_BYTE(to_send, 2) & 0x7U;
     bool is_cancel = (button == HYUNDAI_BTN_CANCEL);
     bool is_resume = (button == HYUNDAI_BTN_RESUME);
+    bool is_set = (button == HYUNDAI_BTN_SET);
 
-    bool allowed = (is_cancel && cruise_engaged_prev) || (is_resume && controls_allowed);
+    // Kimever patch: NDA needs the SET (decel) button to lower the stock SCC set
+    // speed. Only while a cruise controller is actually engaged, the driver is
+    // not overriding with a pedal, and only when the safety param says the user
+    // installed the NDA aware panda firmware.
+    bool nda_set = hyundai_nda && !hyundai_longitudinal && is_set && cruise_engaged_prev &&
+                   !gas_pressed && !brake_pressed;
+
+    bool allowed = (is_cancel && cruise_engaged_prev) || (is_resume && controls_allowed) || nda_set;
     if (!allowed) {
       tx = false;
     }
